@@ -1,0 +1,93 @@
+name: build-s3pro-kernel
+
+# 精简版：只保留「检出 → 编译 → 上传产物」。
+# 原版 workflow 里的 selftest / 补丁审计步骤引用了 2026-12-01 已被删除的显示补丁脚本，
+# 会必然失败，故在本地分支中去掉，仅用于编译带 CONFIG_SECCOMP_FILTER=y 的内核。
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: '内核源码 git 地址'
+        default: 'https://github.com/Haoduo9/android_kernel_bbk_h3000s.git'
+        required: true
+      kernel_branch:
+        description: '分支（H3000S 移植树是 lineage-15.1-h3000s）'
+        default: 'lineage-15.1-h3000s'
+        required: true
+      defconfig:
+        description: 'defconfig 名（h3000s_defconfig；会优先使用 inputs/defconfig）'
+        default: 'h3000s_defconfig'
+        required: true
+      kernel_target:
+        description: 'make 目标（Image / Image.gz-dtb）'
+        default: 'Image'
+        required: true
+      toolchain:
+        description: '工具链'
+        type: choice
+        options: [gcc49, host]
+        default: gcc49
+      dry_run:
+        description: '只验证工具链/源码/配置，不编译'
+        type: boolean
+        default: false
+      skip_teardown:
+        description: '熄屏不拆管线（默认开）'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 显示输入
+        run: |
+          echo "repo      = ${{ inputs.kernel_repo || 'Haoduo9/android_kernel_bbk_h3000s' }}"
+          echo "branch    = ${{ inputs.kernel_branch || 'lineage-15.1-h3000s' }}"
+          echo "defconfig = ${{ inputs.defconfig || 'h3000s_defconfig' }}"
+          echo "target    = ${{ inputs.kernel_target || 'Image' }}"
+          echo "toolchain = ${{ inputs.toolchain || 'gcc49' }}"
+          ls -la inputs/ 2>/dev/null || echo "（inputs/ 为空）"
+          echo "--- inputs/defconfig 里的 SECCOMP 行 ---"
+          grep -n 'SECCOMP' inputs/defconfig 2>/dev/null || echo "（没有 inputs/defconfig）"
+
+      - name: 编译内核并打包 boot.img
+        env:
+          KERNEL_REPO: ${{ inputs.kernel_repo || 'https://github.com/Haoduo9/android_kernel_bbk_h3000s.git' }}
+          KERNEL_BRANCH: ${{ inputs.kernel_branch || 'lineage-15.1-h3000s' }}
+          DEFCONFIG: ${{ inputs.defconfig || 'h3000s_defconfig' }}
+          KERNEL_TARGET: ${{ inputs.kernel_target || 'Image' }}
+          TOOLCHAIN: ${{ inputs.toolchain || 'gcc49' }}
+          DRY_RUN: ${{ (inputs.dry_run && '1') || '0' }}
+          SKIP_TEARDOWN: ${{ (inputs.skip_teardown && '1') || '0' }}
+        run: bash scripts/build.sh
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: s3pro-kernel-${{ github.run_number }}
+          path: |
+            out/boot.img
+            out/Image*
+            out/*.sha256
+            out/build-info.txt
+            out/build.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: 摘要
+        if: always()
+        run: |
+          {
+            echo '### 构建结果'
+            echo '```'
+            cat out/build-info.txt 2>/dev/null || echo '未生成 build-info.txt'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
